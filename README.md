@@ -273,7 +273,9 @@ cargo test
 
 - **v1.0 (Current)**: XLM-only escrow, Lichess Oracle integration, basic match flow
 - **v1.1**: USDC and custom token support, Chess.com Oracle
-- **v2.0**: Multi-game tournaments, bracket payouts
+- **v2.0**: [Tournament bracket contract](contracts/tournament-bracket/README.md)
+  with oracle-advanced results and whole-pot champion payouts
+  ([design](docs/adr/003-tournament-bracket.md))
 - **v3.0**: Frontend UI with wallet integration
 - **v4.0**: Mobile app, ELO-based matchmaking, leaderboards
 
