@@ -2353,12 +2353,17 @@ impl EscrowContract {
     ///
     /// * [`Error::Unauthorized`] — `caller` lacks [`Permission::DrainConfirm`] or
     ///   is the same address that initiated the drain.
+    /// * [`Error::NotPaused`] — the contract is not currently paused.
     /// * [`Error::NoPendingDrain`] — no drain is awaiting confirmation.
     /// * [`Error::DrainApprovalExpired`] — the approval window has elapsed.
     pub fn confirm_drain(env: Env, caller: Address) -> Result<(), Error> {
         Self::require_permission(&env, &caller, Permission::DrainConfirm)?;
         caller.require_auth();
         Self::audit(&env, symbol_short!("drn_conf"), &caller, Vec::new(&env));
+
+        if !Self::is_paused(&env) {
+            return Err(Error::NotPaused);
+        }
 
         let pending: PendingDrain = env
             .storage()

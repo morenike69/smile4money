@@ -276,6 +276,26 @@ fn drains_only_ever_pay_the_safe_address() {
 }
 
 #[test]
+fn confirmation_requires_the_contract_to_remain_paused() {
+    let s = setup();
+    let second = Address::generate(&s.env);
+    let reason = String::from_str(&s.env, "drain");
+    s.client.assign_role(&s.admin, &second, &AdminRole::Emergency);
+    s.client.pause(&s.admin, &reason);
+    let held = balance(&s, &s.contract);
+
+    s.client.initiate_drain(&s.admin, &held);
+    s.client.unpause(&s.admin, &reason);
+
+    assert_eq!(
+        s.client.try_confirm_drain(&second),
+        Err(Ok(Error::NotPaused))
+    );
+    assert_eq!(balance(&s, &s.contract), held);
+    assert_eq!(balance(&s, &s.safe), 0);
+}
+
+#[test]
 fn a_compromised_admin_cannot_redirect_a_drain() {
     let s = setup();
     let attacker = Address::generate(&s.env);
