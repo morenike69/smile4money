@@ -291,6 +291,9 @@ pub struct Match {
 /// | `DisputeWindowLedgers`     | Instance     | Configurable dispute window duration in ledgers |
 /// | `TimeoutLedgers`           | Instance     | Configurable match timeout duration in ledgers |
 /// | `GameId(String)`           | Persistent   | Deduplication index: game_id → match ID      |
+/// | `PlayerCreateRate(Address)`| Persistent   | Rate limit counter: last create_match call ledger |
+/// | `PlayerDepositRate(Address)`| Persistent  | Rate limit counter: last deposit call ledger |
+/// | `PlayerSubmitRate(Address)`| Persistent   | Rate limit counter: last submit_result call ledger |
 ///
 /// Instance-tier keys share the contract's instance TTL. Persistent-tier keys
 /// have their own TTL extended to `MATCH_TTL_LEDGERS` on every write.
@@ -381,4 +384,25 @@ pub enum DataKey {
     /// [`Error::DuplicateGameId`](crate::errors::Error::DuplicateGameId).
     /// Stored in **persistent** storage with the same TTL as the match.
     GameId(String),
+
+    /// Rate limit tracking for create_match calls by player address.
+    ///
+    /// Stores the ledger sequence number of the most recent `create_match` call.
+    /// Used to enforce minimum time between match creation calls to prevent spam.
+    /// Stored in **persistent** storage.
+    PlayerCreateRate(Address),
+
+    /// Rate limit tracking for deposit calls by player address.
+    ///
+    /// Stores the ledger sequence number of the most recent `deposit` call.
+    /// Used to enforce minimum time between deposit calls to prevent spam.
+    /// Stored in **persistent** storage.
+    PlayerDepositRate(Address),
+
+    /// Rate limit tracking for submit_result calls by oracle address.
+    ///
+    /// Stores the ledger sequence number of the most recent `submit_result` call.
+    /// Used to enforce minimum time between result submissions to prevent spam.
+    /// Stored in **persistent** storage.
+    PlayerSubmitRate(Address),
 }

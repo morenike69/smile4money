@@ -97,6 +97,12 @@ const DISPUTE_WINDOW_LEDGERS: u32 = 17_280;
 /// result, either player may call `claim_timeout` to reclaim their stake.
 const TIMEOUT_LEDGERS: u32 = 120_960;
 
+/// Rate limiting window: ~1 minute at 5s/ledger (12 ledgers).
+/// Players and the oracle must wait at least this many ledgers between consecutive
+/// calls to rate-limited operations (create_match, deposit, submit_result) to prevent
+/// spam attacks and network congestion.
+const RATE_LIMIT_LEDGERS: u32 = 12;
+
 /// Reserve buffer (in stroops) that the contract must always retain **after** a
 /// payout, in order to satisfy Stellar's minimum-account-balance rule and leave
 /// a small operational safety margin.
@@ -128,6 +134,48 @@ fn is_zero_address(env: &Env, addr: &Address) -> bool {
     let sc_addr = ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(zero_key)));
     let zero_address = Address::try_from_val(env, &sc_addr).expect("invalid zero address");
     addr == &zero_address
+}
+
+/// Check and enforce rate limit for a player or oracle address.
+///
+/// Returns the last call ledger if the rate limit window has passed,
+/// or an error if the call occurred too recently.
+fn check_rate_limit(
+    env: &Env,
+    caller: &Address,
+    key: &DataKey,
+) -> Result<u32, Error> {
+    let current_ledger = env.ledger().sequence();
+    
+    // Try to get the last call ledger for this caller
+    if let Some(last_call_ledger) = env.storage().persistent().get::<_, u32>(key) {
+        // If the time since last call is less than the rate limit window, reject
+        if current_ledger.saturating_sub(last_call_ledger) < RATE_LIMIT_LEDGERS {
+            // Determine which error to return based on the key type
+            return match key {
+                DataKey::PlayerCreateRate(_) => Err(Error::CreateMatchRateLimited),
+                DataKey::PlayerDepositRate(_) => Err(Error::DepositRateLimited),
+                DataKey::PlayerSubmitRate(_) => Err(Error::SubmitResultRateLimited),
+                _ => Err(Error::InvalidState), // Should never happen
+            };
+        }
+    }
+    
+    Ok(current_ledger)
+}
+
+/// Record the current ledger as the last call time for rate limiting.
+fn record_rate_limit(
+    env: &Env,
+    key: &DataKey,
+    current_ledger: u32,
+) {
+    env.storage().persistent().set(key, &current_ledger);
+    env.storage().persistent().extend_ttl(
+        key,
+        MATCH_TTL_LEDGERS,
+        MATCH_TTL_LEDGERS,
+    );
 }
 
 #[contract]
@@ -188,6 +236,12 @@ impl EscrowContract {
             return Err(Error::MatchNotFound);
         }
         Ok(())
+    }
+
+    fn bump_instance_ttl(env: &Env) {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
     }
 
     /// Validate that every byte of `game_id` belongs to the set `[A-Za-z0-9_-]`.
@@ -408,6 +462,11 @@ impl EscrowContract {
         if Self::is_paused(&env) {
             return Err(Error::ContractPaused);
         }
+
+        // Check rate limit on create_match for player1
+        let rate_limit_key = DataKey::PlayerCreateRate(player1.clone());
+        let current_ledger = check_rate_limit(&env, &player1, &rate_limit_key)?;
+        record_rate_limit(&env, &rate_limit_key, current_ledger);
         if stake_amount < MIN_STAKE {
             return Err(Error::StakeTooLow);
         }
@@ -521,6 +580,11 @@ impl EscrowContract {
         if Self::is_paused(&env) {
             return Err(Error::ContractPaused);
         }
+
+        // Check rate limit on deposit for player
+        let rate_limit_key = DataKey::PlayerDepositRate(player.clone());
+        let current_ledger = check_rate_limit(&env, &player, &rate_limit_key)?;
+        record_rate_limit(&env, &rate_limit_key, current_ledger);
 
         let mut m: Match = env
             .storage()
@@ -654,6 +718,11 @@ impl EscrowContract {
             return Err(Error::Unauthorized);
         }
         caller.require_auth();
+
+        // Check rate limit on submit_result for oracle
+        let rate_limit_key = DataKey::PlayerSubmitRate(caller.clone());
+        let current_ledger = check_rate_limit(&env, &caller, &rate_limit_key)?;
+        record_rate_limit(&env, &rate_limit_key, current_ledger);
 
         Self::validate_match_id(&env, match_id)?;
 

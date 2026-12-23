@@ -135,4 +135,16 @@ pub enum Error {
     /// Players must be valid, controlled addresses. Matches created with zero addresses
     /// would result in payout funds being sent to uncontrolled addresses.
     InvalidAddress = 27,
+
+    /// [E028] The player has called create_match too frequently. Rate limiting
+    /// prevents spam attacks. Wait at least `RATE_LIMIT_LEDGERS` before calling again.
+    CreateMatchRateLimited = 28,
+
+    /// [E029] The player has called deposit too frequently. Rate limiting
+    /// prevents spam attacks. Wait at least `RATE_LIMIT_LEDGERS` before calling again.
+    DepositRateLimited = 29,
+
+    /// [E030] The oracle has called submit_result too frequently. Rate limiting
+    /// prevents spam attacks. Wait at least `RATE_LIMIT_LEDGERS` before calling again.
+    SubmitResultRateLimited = 30,
 }
