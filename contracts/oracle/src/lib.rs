@@ -837,10 +837,21 @@ impl OracleContract {
             env.storage()
                 .instance()
                 .set(&DataKey::InstanceState, &state);
+            let is_draw = result == MatchResult::Draw;
             env.events().publish(
                 (Symbol::new(env, "oracle"), symbol_short!("result")),
-                (match_id, game_id, result),
+                (match_id, game_id.clone(), result),
             );
+            // #2526: a draw also gets its own event. Indexers that only look
+            // for a winner in `result` would otherwise read a draw as a
+            // failed or missing outcome; `draw` lets them count draws
+            // directly without decoding the enum.
+            if is_draw {
+                env.events().publish(
+                    (Symbol::new(env, "oracle"), symbol_short!("draw")),
+                    (match_id, game_id),
+                );
+            }
         }
         Ok(())
     }
@@ -929,12 +940,9 @@ impl OracleContract {
         admin.require_auth();
 
         // Reject the zero/burn address — it can never sign a transaction.
-        let zero_addr = Address::from_strkey(
+        let zero_addr = Address::from_str(
             &env,
-            &soroban_sdk::String::from_str(
-                &env,
-                "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
-            ),
+            "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
         );
         if new_admin == zero_addr {
             return Err(Error::InvalidAdmin);
@@ -1349,10 +1357,11 @@ mod tests {
             &2_000,
         );
         assert!(!client.has_result(&7));
-        assert_eq!(
+        // ResultEntry has no PartialEq, so match instead of assert_eq.
+        assert!(matches!(
             client.try_get_result(&7),
-            Err(Ok(Error::ResultNotFound)),
-        );
+            Err(Ok(Error::ResultNotFound))
+        ));
 
         client.submit_result(
             &second,
@@ -1482,5 +1491,84 @@ mod tests {
                 .admin
         });
         assert_eq!(admin_after_retry, admin);
+    }
+
+    /// Topics of every event this contract published, in order.
+    fn oracle_event_topics(
+        env: &Env,
+        contract_id: &Address,
+    ) -> soroban_sdk::Vec<soroban_sdk::Vec<soroban_sdk::Val>> {
+        let mut out = soroban_sdk::Vec::new(env);
+        for (addr, topics, _) in env.events().all().iter() {
+            if addr == *contract_id {
+                out.push_back(topics);
+            }
+        }
+        out
+    }
+
+    fn topic(env: &Env, name: &str) -> soroban_sdk::Vec<soroban_sdk::Val> {
+        vec![
+            env,
+            Symbol::new(env, "oracle").into_val(env),
+            Symbol::new(env, name).into_val(env),
+        ]
+    }
+
+    // #2526: a draw emits a distinct `draw` event alongside `result`.
+    #[test]
+    fn test_draw_emits_distinct_draw_event() {
+        let (env, contract_id, admin) = setup();
+        let client = OracleContractClient::new(&env, &contract_id);
+        register_match(&env, &contract_id, 7u64);
+
+        client.submit_result(
+            &admin,
+            &7u64,
+            &String::from_str(&env, "draw-game"),
+            &MatchResult::Draw,
+            &1u64,
+            &2_000u64,
+        );
+
+        let all = env.events().all();
+        let (_, last_topics, last_data) = all.last().unwrap();
+        assert_eq!(last_topics, topic(&env, "draw"));
+        let (match_id, game_id): (u64, String) =
+            soroban_sdk::FromVal::from_val(&env, &last_data);
+        assert_eq!(match_id, 7u64);
+        assert_eq!(game_id, String::from_str(&env, "draw-game"));
+
+        let topics = oracle_event_topics(&env, &contract_id);
+        assert!(topics.contains(&topic(&env, "result")));
+        let draws = topics.iter().filter(|t| *t == topic(&env, "draw")).count();
+        assert_eq!(draws, 1);
+        assert_eq!(client.get_result(&7u64).result, MatchResult::Draw);
+    }
+
+    // #2526: wins never emit the draw event.
+    #[test]
+    fn test_wins_do_not_emit_draw_event() {
+        for (match_id, outcome) in [
+            (1u64, MatchResult::Player1Wins),
+            (2u64, MatchResult::Player2Wins),
+        ] {
+            let (env, contract_id, admin) = setup();
+            let client = OracleContractClient::new(&env, &contract_id);
+            register_match(&env, &contract_id, match_id);
+
+            client.submit_result(
+                &admin,
+                &match_id,
+                &String::from_str(&env, "win-game"),
+                &outcome,
+                &1u64,
+                &2_000u64,
+            );
+
+            let topics = oracle_event_topics(&env, &contract_id);
+            assert!(topics.contains(&topic(&env, "result")));
+            assert!(!topics.contains(&topic(&env, "draw")));
+        }
     }
 }

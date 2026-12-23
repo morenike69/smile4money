@@ -243,7 +243,7 @@ Stores a `ResultEntry { game_id, result }` keyed by `DataKey::Result(match_id)` 
 
 **Events**
 
-Emits `("oracle", "result")` with data `(match_id, result)`.
+Emits `("oracle", "result")` with data `(match_id, game_id, result)` once the result reaches quorum. When the result is `Draw`, it also emits `("oracle", "draw")` with data `(match_id, game_id)` (see [Events](#events)).
 
 **Example**
 
@@ -348,9 +348,29 @@ if client.has_result(&match_id) {
 | Topics | Data | Emitted By |
 |--------|------|------------|
 | `("oracle", "init")` | `admin: Address` | `initialize` |
-| `("oracle", "result")` | `(match_id: u64, result: MatchResult)` | `submit_result` |
+| `("oracle", "vote")` | `(match_id: u64, oracle: Address, votes: u32, quorum: u32)` | `submit_result`, `submit_result_with_proof` (each vote) |
+| `("oracle", "result")` | `(match_id: u64, game_id: String, result: MatchResult)` | `submit_result`, `submit_result_with_proof` (when quorum is reached) |
+| `("oracle", "draw")` | `(match_id: u64, game_id: String)` | same, **only** when the final result is `Draw` |
 
 These events are consumed by the off-chain oracle service and any indexers monitoring the contract.
+
+### Draws (#2526)
+
+A draw is a valid, final outcome, not an error and not a missing winner.
+Because `result` carries the outcome as an enum, an indexer that only looks
+for a winner could misread a draw. Every draw therefore emits a second event:
+
+1. `("oracle", "result")` with `MatchResult::Draw`, exactly like a win, then
+2. `("oracle", "draw")` with `(match_id, game_id)`.
+
+Wins never emit `draw`. Indexers and leaderboards should:
+
+- count a match as drawn on `("oracle", "draw")` (or on `result` with `Draw`),
+  never treat it as failed or pending;
+- give neither player a win; the escrow contract refunds both stakes for a
+  draw after its dispute window;
+- ignore `draw` for any other purpose: the `result` event remains the
+  canonical record of every outcome, so existing consumers keep working.
 
 ---
 

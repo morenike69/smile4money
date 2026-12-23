@@ -29,12 +29,14 @@ pub use smile4money_common::SharedError;
 /// | 25   | ReplayDetected     |         | Result nonce has already been used (replay attack)       |
 /// | 26   | InvalidTimestamp   |         | Result timestamp outside match-creation..ledger window   |
 /// | 27   | MatchAlreadyCompleted |      | Match is Completed; result is final and cannot change    |
-/// | 28   | NoPendingAdmin         |         | No admin transfer is awaiting acceptance                 |
 /// | 29   | InvalidProof           |         | Provider proof did not match the submitted result         |
 /// | 30   | ProofKeyNotSet         |         | No provider verification key is configured                |
 /// | 31   | InvalidOraclePool      |         | Oracle pool is empty, oversized, or contains duplicates    |
 /// | 32   | InvalidQuorum          |         | Quorum is outside 1..=pool size                            |
 /// | 33   | OracleAlreadyVoted     |         | Oracle already voted for this match                        |
+/// | 35   | InsufficientPermission | ✓       | Caller's role lacks the required permission                |
+/// | 40   | TokenNotSep41          | ✓       | Token does not implement SEP-41                            |
+/// | 41   | InvalidTokenMetadata   | ✓       | Token metadata is missing or invalid                       |
 ///
 /// > **Note**: Error codes for shared variants were unified with the escrow contract.
 /// > Previously `Unauthorized` was 1, `AlreadyInitialized` was 4, `InvalidGameId` was 5,
@@ -92,9 +94,6 @@ pub enum Error {
     /// and cannot be overwritten by a new submission.
     MatchAlreadyCompleted = 27,
 
-    /// [E028] No admin transfer proposal is outstanding.
-    NoPendingAdmin = 28,
-
     /// [E029] The provider proof does not match the result.
     InvalidProof = 29,
 
@@ -110,6 +109,14 @@ pub enum Error {
     /// [E033] This oracle has already voted for the match.
     OracleAlreadyVoted = 33,
 
+    /// **Shared** — same code as [`SharedError::InsufficientPermission`].
+    InsufficientPermission = 35,
+
+    /// **Shared** — same code as [`SharedError::TokenNotSep41`].
+    TokenNotSep41 = 40,
+
+    /// **Shared** — same code as [`SharedError::InvalidTokenMetadata`].
+    InvalidTokenMetadata = 41,
 }
 
 /// Convert a [`SharedError`] into an oracle [`Error`].
@@ -125,6 +132,9 @@ impl From<SharedError> for Error {
             SharedError::InvalidGameId => Error::InvalidGameId,
             SharedError::TransferFailed => Error::TransferFailed,
             SharedError::InvalidAdmin => Error::InvalidAdmin,
+            SharedError::InsufficientPermission => Error::InsufficientPermission,
+            SharedError::TokenNotSep41 => Error::TokenNotSep41,
+            SharedError::InvalidTokenMetadata => Error::InvalidTokenMetadata,
         }
     }
 }
