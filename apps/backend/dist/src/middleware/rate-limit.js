@@ -73,6 +73,12 @@ export class RateLimitStore {
     destroy() {
         clearInterval(this.cleanupInterval);
     }
+    getCapacity() {
+        return this.capacity;
+    }
+    getRefillIntervalMs() {
+        return this.refillIntervalMs;
+    }
 }
 /**
  * Express middleware factory for rate limiting by IP address.
@@ -88,7 +94,8 @@ export class RateLimitStore {
  * ```
  */
 export function createRateLimitMiddleware(store, options) {
-    const keyExtractor = options?.keyExtractor || ((req) => getClientIp(req));
+    const trustedProxies = options?.trustedProxies || [];
+    const keyExtractor = options?.keyExtractor || ((req) => getClientIp(req, trustedProxies));
     const statusCode = options?.statusCode || 429;
     const message = options?.message || 'Too many requests, please try again later';
     return (req, res, next) => {
@@ -96,9 +103,10 @@ export function createRateLimitMiddleware(store, options) {
         const allowed = store.isAllowed(clientId);
         // Set rate limit headers for all responses
         const remainingTokens = store.getRemainingTokens(clientId);
-        res.setHeader('X-RateLimit-Limit', '100'); // capacity
+        res.setHeader('X-RateLimit-Limit', String(store.getCapacity()));
         res.setHeader('X-RateLimit-Remaining', String(Math.max(0, remainingTokens)));
         if (!allowed) {
+            res.setHeader('Retry-After', String(Math.max(1, Math.ceil(store.getRefillIntervalMs() / 1000))));
             return res.status(statusCode).json({
                 error: 'rate_limit_exceeded',
                 message,
@@ -109,13 +117,13 @@ export function createRateLimitMiddleware(store, options) {
 }
 /**
  * Extract the client's IP address from the request.
- * Considers X-Forwarded-For header for proxied requests.
+ *
+ * The X-Forwarded-For header is only honored when the request arrives directly
+ * from a trusted proxy; otherwise a client could spoof the header to cycle
+ * through fake IPs and bypass per-IP rate limiting.
  */
 function getClientIp(req) {
-    const forwarded = req.header('X-Forwarded-For');
-    if (forwarded) {
-        // X-Forwarded-For can be a comma-separated list; take the first IP
-        return forwarded.split(',')[0].trim();
-    }
-    return req.socket.remoteAddress || 'unknown';
+    // Express only derives req.ip from forwarding headers when trust proxy is
+    // explicitly configured by the deployment.
+    return req.ip || req.socket.remoteAddress || 'unknown';
 }

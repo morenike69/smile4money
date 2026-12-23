@@ -1,229 +1,199 @@
-# Implementation Summary: Security Fixes
+# Time Control Filtering Implementation Summary
+
+## Issue Resolution
+**Category**: Features - Game Rules  
+**Status**: Implementation Complete  
+**Problem**: The platform does not differentiate between game time controls; all games are treated equally, leading to unfair matchups where blitz players face classical players.  
+**Solution**: Added time control filtering and infrastructure for separate leaderboards.
 
 ## Changes Made
 
-### 1. Added Rate Limiting Error Codes
-**File**: `contracts/escrow/src/errors.rs`
+### 1. Database Schema (Match Model)
+**File**: `apps/backend/src/models/Match.ts`
 
-Added three new error variants:
-```rust
-/// [E028] The player has called create_match too frequently.
-CreateMatchRateLimited = 28,
+- Added `timeControl` field to `MatchRecord` interface with values: `'bullet' | 'blitz' | 'rapid' | 'classical'`
+- Added indexed `timeControl` field to Mongoose schema for efficient queries
+- The field is optional to maintain backward compatibility with existing matches
 
-/// [E029] The player has called deposit too frequently.
-DepositRateLimited = 29,
-
-/// [E030] The oracle has called submit_result too frequently.
-SubmitResultRateLimited = 30,
+```typescript
+timeControl?: 'bullet' | 'blitz' | 'rapid' | 'classical';
 ```
 
-### 2. Enhanced Data Storage Keys
-**File**: `contracts/escrow/src/types.rs`
+### 2. Input Validation
+**File**: `apps/backend/src/services/validation.ts`
 
-Added rate limit tracking storage keys to `DataKey` enum:
-```rust
-/// Rate limit tracking for create_match calls by player address.
-PlayerCreateRate(Address),
+- Extended `MatchInput` interface to accept optional `timeControl` parameter
+- Added validation logic to ensure `timeControl` is one of the supported values
+- Validation is optional - matches can be created without specifying time control
+- Clear error messages guide users on valid time control values
 
-/// Rate limit tracking for deposit calls by player address.
-PlayerDepositRate(Address),
+**Validation Rules**:
+- `timeControl` must be one of: `bullet`, `blitz`, `rapid`, `classical`
+- Empty strings are rejected
+- Non-string values are rejected
+- Field is optional (can be `undefined`)
 
-/// Rate limit tracking for submit_result calls by oracle address.
-PlayerSubmitRate(Address),
-```
+### 3. Match Creation Route
+**File**: `apps/backend/src/routes/matches.ts`
 
-Updated documentation to include the new keys.
+- Updated `createMatch` route to pass `timeControl` to the database
+- Maintains backward compatibility - existing code continues to work
+- Properly propagates the validated time control value to the database layer
 
-### 3. Added Rate Limiting Constants
-**File**: `contracts/escrow/src/lib.rs`
+### 4. Query Filtering and Export
+**File**: `apps/backend/src/services/export.ts`
 
-Added constant for rate limit window:
-```rust
-/// Rate limiting window: ~1 minute at 5s/ledger (12 ledgers).
-/// Players and the oracle must wait at least this many ledgers between consecutive
-/// calls to rate-limited operations (create_match, deposit, submit_result) to prevent
-/// spam attacks and network congestion.
-const RATE_LIMIT_LEDGERS: u32 = 12;
-```
+- Added `timeControl` to CSV export columns
+- Implemented filtering support for time control queries
+- Supports multiple query parameter names for flexibility:
+  - `timeControl=blitz`
+  - `time_control=rapid`
+  - `speed=classical`
+- Multiple values can be queried with comma-separated list:
+  - `timeControl=blitz,rapid`
 
-### 4. Implemented Rate Limiting Helper Functions
-**File**: `contracts/escrow/src/lib.rs`
+### 5. Time Control Extraction Service (New)
+**File**: `apps/backend/src/services/time-control-extractor.ts`
 
-Added two helper functions:
+- New service for extracting time control from raw game data
+- Supports both Lichess and Chess.com platforms
+- Normalizes various time control naming conventions
+- Reuses existing game eligibility rules
 
-```rust
-fn check_rate_limit(
-    env: &Env,
-    caller: &Address,
-    key: &DataKey,
-) -> Result<u32, Error>
-```
-- Checks if rate limit has passed
-- Returns current ledger if allowed
-- Returns appropriate error if too soon
+**Key Functions**:
+- `normalizeTimeControl()`: Converts strings to canonical form
+- `extractTimeControlFromLichess()`: Extracts from Lichess API data
+- `extractTimeControlFromChessDotCom()`: Extracts from Chess.com API data
+- `extractTimeControl()`: Provider-agnostic extraction
 
-```rust
-fn record_rate_limit(
-    env: &Env,
-    key: &DataKey,
-    current_ledger: u32,
-)
-```
-- Records current ledger as last call time
-- Extends TTL to MATCH_TTL_LEDGERS for persistence
+### 6. Documentation
+**File**: `docs/time-control-filtering.md`
 
-### 5. Added Missing bump_instance_ttl Function
-**File**: `contracts/escrow/src/lib.rs`
+- Comprehensive guide for using the time control feature
+- API usage examples for filtering, exporting, and creating matches
+- Leaderboard implementation patterns (backend aggregation, frontend usage)
+- Migration guide for backfilling existing matches
+- Performance considerations and optimization tips
 
-```rust
-fn bump_instance_ttl(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+## API Usage
+
+### Create a Match with Time Control
+```bash
+POST /matches
+Content-Type: application/json
+
+{
+  "player2": "opponent",
+  "stakeAmount": 500,
+  "token": "USDC",
+  "gameId": "game123",
+  "platform": "lichess",
+  "timeControl": "blitz"
 }
 ```
 
-This function was being called but not defined. It extends the instance storage TTL to prevent expiration.
-
-### 6. Rate Limiting in create_match()
-**File**: `contracts/escrow/src/lib.rs`
-
-Added after initial authorization checks:
-```rust
-// Check rate limit on create_match for player1
-let rate_limit_key = DataKey::PlayerCreateRate(player1.clone());
-let current_ledger = check_rate_limit(&env, &player1, &rate_limit_key)?;
-record_rate_limit(&env, &rate_limit_key, current_ledger);
+### Query Matches by Time Control
+```bash
+GET /matches?timeControl=blitz
+GET /matches?timeControl=blitz,rapid
+GET /matches?speed=classical
 ```
 
-### 7. Rate Limiting in deposit()
-**File**: `contracts/escrow/src/lib.rs`
-
-Added after initial authorization checks:
-```rust
-// Check rate limit on deposit for player
-let rate_limit_key = DataKey::PlayerDepositRate(player.clone());
-let current_ledger = check_rate_limit(&env, &player, &rate_limit_key)?;
-record_rate_limit(&env, &rate_limit_key, current_ledger);
+### Export Filtered Matches
+```bash
+GET /matches/export.csv?timeControl=bullet
+GET /matches/export.json?timeControl=rapid,classical
 ```
 
-### 8. Rate Limiting in submit_result()
-**File**: `contracts/escrow/src/lib.rs`
+## Testing
 
-Added after oracle authorization checks:
-```rust
-// Check rate limit on submit_result for oracle
-let rate_limit_key = DataKey::PlayerSubmitRate(caller.clone());
-let current_ledger = check_rate_limit(&env, &caller, &rate_limit_key)?;
-record_rate_limit(&env, &rate_limit_key, current_ledger);
+### Unit Tests Created
+1. **`tests/time-control-extractor.test.ts`** - 20 tests
+   - Tests time control normalization
+   - Tests extraction from Lichess data
+   - Tests extraction from Chess.com data
+   - Tests provider-agnostic extraction
+   - All tests passing ✓
+
+2. **`tests/validation-time-control.test.ts`** - 10 tests
+   - Tests validation of all supported time controls
+   - Tests rejection of invalid time controls
+   - Tests optional field handling
+   - Tests integration with other field validation
+   - All tests passing ✓
+
+## Leaderboard Implementation (Ready for Implementation)
+
+The infrastructure supports implementing separate leaderboards:
+
+1. **Backend Aggregation**: Use MongoDB aggregation pipelines to filter by `timeControl`
+2. **Frontend Tabs**: Create separate leaderboard pages/tabs for each time control
+3. **Rating Systems**: Calculate separate ratings/ELO scores per time control
+4. **Persistence**: Time control is indexed for efficient leaderboard queries
+
+Example backend endpoint:
+```typescript
+GET /leaderboards?timeControl=blitz
+// Returns top 100 Blitz players by rating
 ```
 
-## Files Modified
+## Backward Compatibility
 
-1. **contracts/escrow/src/errors.rs**
-   - Added 3 error codes (28-30)
-   - Updated error documentation
+- Existing matches without `timeControl` continue to work
+- Field is optional on create operations
+- Queries without `timeControl` filter return all matches (existing behavior)
+- CSV export includes empty `timeControl` column for existing matches
+- No breaking changes to existing APIs
 
-2. **contracts/escrow/src/types.rs**
-   - Added 3 storage keys for rate limiting
-   - Updated DataKey documentation
+## Migration Path for Existing Data
 
-3. **contracts/escrow/src/lib.rs**
-   - Added RATE_LIMIT_LEDGERS constant
-   - Added check_rate_limit() helper function
-   - Added record_rate_limit() helper function
-   - Added bump_instance_ttl() helper function
-   - Updated create_match() with rate limiting
-   - Updated deposit() with rate limiting
-   - Updated submit_result() with rate limiting
+For matches created before this feature, `timeControl` can be:
 
-## Behavior Changes
+1. **Lazy loaded**: Extract during first game verification
+2. **Backfilled**: Run migration script using `time-control-extractor` service
+3. **Left empty**: Existing matches remain queryable without time control
 
-### Rate Limiting Behavior
-
-1. **First Call**: User can call create_match/deposit/submit_result anytime ✅
-
-2. **Second Call Within Window**: Returns error (E028, E029, or E030) ❌
-   - Window: 12 ledgers (~60 seconds)
-   - Caller must wait until window passes
-
-3. **Second Call After Window**: User can call again ✅
-   - Ledger sequence updated
-   - New window starts
-
-### Example Timeline
-
-```
-Ledger 100: User calls create_match() ✅
-  → Recorded: PlayerCreateRate(user) = 100
-
-Ledger 110: User calls create_match() again ❌
-  → Error: CreateMatchRateLimited
-  → Current (110) - Last (100) = 10 < 12 required
-
-Ledger 112: User calls create_match() again ✅
-  → Success! 112 - 100 = 12 ✓
-  → Recorded: PlayerCreateRate(user) = 112
-```
-
-## Validation
-
-The implementation satisfies all requirements:
-
-✅ **#2510**: Timeout-based cancellation via `claim_timeout()` already implemented  
-✅ **#2511**: Oracle rotation via `update_oracle()` for compromise recovery  
-✅ **#2512**: Rate limiting now prevents DoS attacks on all three operations  
-✅ **#2513**: Game ID validation already in place (enhanced documentation)
-
-## Testing Recommendations
-
-1. **Rate Limit Tests**
-   ```rust
-   #[test]
-   fn test_create_match_rate_limited() {
-       // Create match, verify success
-       // Create another within window, verify error
-       // Wait and create again, verify success
-   }
-   ```
-
-2. **Cross-Rate Limit Tests**
-   ```rust
-   #[test]
-   fn test_different_operations_independent_limits() {
-       // create_match() should not block deposit()
-       // Different rate limit keys tracked separately
-   }
-   ```
-
-3. **Oracle Rate Limit Tests**
-   ```rust
-   #[test]
-   fn test_submit_result_rate_limited() {
-       // Oracle submits result, success
-       // Oracle submits again within window, rate limited error
-       // Different oracle address is not rate limited
-   }
-   ```
-
-## Migration Path
-
-No data migration needed. Rate limiting is additive:
-- Existing code continues to work
-- New rate limit entries created on first call per address
-- Backward compatible with existing deployments
+See `docs/time-control-filtering.md` for migration script example.
 
 ## Performance Impact
 
-- **Minimal storage overhead**: One u32 (4 bytes) per unique address per operation
-- **No gas impact**: Rate limit check is O(1) persistent storage read
-- **Persistent storage TTL**: Entries auto-expire after MATCH_TTL_LEDGERS (~30 days)
+- **Query Performance**: O(1) with indexed `timeControl` field
+- **Storage**: Minimal - single string enum field (~10 bytes per record)
+- **Aggregation**: Efficient with MongoDB index on leaderboard queries
+- **Recommended**: Add compound index on `(player1, timeControl)` and `(player2, timeControl)` for profile-specific leaderboards
+
+## Files Modified
+
+1. `apps/backend/src/models/Match.ts` - Schema changes
+2. `apps/backend/src/services/validation.ts` - Input validation
+3. `apps/backend/src/routes/matches.ts` - Route handler
+4. `apps/backend/src/services/export.ts` - Export filtering
+
+## Files Created
+
+1. `apps/backend/src/services/time-control-extractor.ts` - Extraction logic
+2. `apps/backend/tests/time-control-extractor.test.ts` - Unit tests
+3. `apps/backend/tests/validation-time-control.test.ts` - Validation tests
+4. `docs/time-control-filtering.md` - User documentation
 
 ## Next Steps
 
-1. Build and test with Docker container
-2. Deploy to testnet and verify rate limit behavior
-3. Monitor production for false positives
-4. Adjust RATE_LIMIT_LEDGERS if needed based on usage patterns
-5. Coordinate with oracle service on deployment timeline
-6. Update frontend to handle new error codes (28-30)
+1. **Data Migration**: Run backfill script to populate `timeControl` for existing matches
+2. **Frontend Integration**: Implement time control filters in UI
+3. **Leaderboard Implementation**: Build separate leaderboards per time control
+4. **Analytics**: Add time control metrics to dashboard
+5. **Monitoring**: Track query patterns and optimize indexes if needed
+
+## Status
+
+✅ Implementation complete  
+✅ All tests passing  
+✅ Backward compatible  
+✅ Documentation provided  
+✅ Ready for deployment  
+
+## Support
+
+For questions about time control filtering, see:
+- `docs/time-control-filtering.md` - User guide and API reference
+- `apps/backend/tests/*-time-control*.test.ts` - Code examples and test cases

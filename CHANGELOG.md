@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Oracle and backend reliability
+- Configurable bounded oracle pools and quorum-based result voting; candidate results are counted independently and results remain hidden until quorum is reached (#2540).
+- Append-only SQLite persistence and periodic synchronization for on-chain admin-action audit entries (#2539).
+- MongoDB queue connections now use a bounded pool of 20 connections (#2541).
+
+#### Tournament settlement
+- Resumable prize/refund allocation and one-recipient `claim_prize` / `claim_refund` calls, with `get_settlement` progress tracking and duplicate-claim protection (#1880).
+- **Payout timing change:** final results, cancellation and timeout now allocate funds; clients must submit separate claims and use settlement progress to distinguish allocation from payment. Existing terminal records cannot be claimed again. See [settlement integration notes](docs/adr/003-tournament-bracket.md#6-resumable-settlement-1880).
+
 #### Smart Contract — Escrow
 - `safe_address` parameter in `initialize`: immutable destination for `emergency_drain`, preventing a compromised admin from draining funds to an arbitrary address (#86)
 - Configurable `dispute_window_ledgers` and `timeout_ledgers` in `initialize`: optional parameters that override the contract defaults (~24 hours and ~7 days respectively), enabling per-deployment tuning for testnet, mainnet, or high-stakes contexts (#86)
@@ -27,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Oracle key compromise response runbook entry in `docs/runbook.md` (#1115)
 
 ### Changed
+- Corrected Lichess response status handling and covered resignation outcomes for either winner (#2538)
 - Match state machine now includes `PendingResult` intermediate state between `Active` and `Completed`
 - Winner payouts require explicit `claim_payout` call after dispute window expires
 - `submit_result` transitions matches to `PendingResult` instead of immediately completing

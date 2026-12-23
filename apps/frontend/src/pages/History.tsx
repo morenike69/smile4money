@@ -1,12 +1,20 @@
+import { WagerHistory } from './WagerHistory';
+import { deployment } from '../deployment';
 import { useEffect, useState, useCallback } from 'react';
 import type { WalletStatus } from '../types';
+import {
+  DEFAULT_HISTORY_CACHE_TTL_MS,
+  getHistoryCacheEntry,
+  setHistoryCacheEntry,
+} from './history-cache';
 
-const HORIZON_URL = 'https://horizon-testnet.stellar.org';
+const HORIZON_URL = deployment.horizonUrl;
 const PAGE_SIZE = 20;
 
 interface HistoryProps {
   walletState: WalletStatus;
   publicKey?: string | null;
+  cacheTtlMs?: number;
 }
 
 interface HorizonTransaction {
@@ -29,13 +37,12 @@ interface HorizonResponse {
   };
 }
 
-interface HistoryRow {
+export interface HistoryRow {
   id: string;
-  matchId: string;
-  opponent: string;
-  stake: string;
-  result: string;
-  payout: string;
+  hash: string;
+  source: string;
+  fee: string;
+  status: string;
   date: string;
 }
 
@@ -48,26 +55,22 @@ function parseCursor(href: string): string | null {
   }
 }
 
-function mapRecord(record: HorizonTransaction, publicKey: string): HistoryRow {
-  const matchId =
-    record.memo && !Number.isNaN(Number(record.memo)) ? record.memo : '—';
-  const opponent =
-    record.source_account === publicKey ? 'Unknown' : record.source_account;
-  const stake = record.fee_charged ? `${record.fee_charged} stroops` : '—';
-  const result = record.successful ? 'Success' : 'Failed';
-  const payout = record.successful ? 'Confirmed' : 'Failed';
+function mapRecord(record: HorizonTransaction): HistoryRow {
   return {
     id: record.hash,
-    matchId,
-    opponent,
-    stake,
-    result,
-    payout,
+    hash: record.hash,
+    source: record.source_account,
+    fee: `${record.fee_charged} stroops`,
+    status: record.successful ? 'Success' : 'Failed',
     date: new Date(record.created_at).toLocaleString(),
   };
 }
 
-export function History({ walletState, publicKey }: HistoryProps) {
+export function History({
+  walletState,
+  publicKey,
+  cacheTtlMs = DEFAULT_HISTORY_CACHE_TTL_MS,
+}: HistoryProps) {
   const [history, setHistory] = useState<HistoryRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -80,10 +83,14 @@ export function History({ walletState, publicKey }: HistoryProps) {
    *  fetched; otherwise the page starting after `cursor` is fetched and
    *  appended to the existing history (Load More behaviour). */
   const fetchPage = useCallback(
-    async (cursor: string | null, append: boolean) => {
+    async (cursor: string | null, append: boolean, background = false) => {
       if (!publicKey) return;
 
-      append ? setLoadingMore(true) : setLoading(true);
+      if (append) {
+        setLoadingMore(true);
+      } else if (!background) {
+        setLoading(true);
+      }
       setError(null);
 
       const url = new URL(`${HORIZON_URL}/accounts/${publicKey}/transactions`);
@@ -99,7 +106,7 @@ export function History({ walletState, publicKey }: HistoryProps) {
         const data = (await response.json()) as HorizonResponse;
         const records: HorizonTransaction[] = data._embedded?.records ?? [];
 
-        const rows = records.map((r) => mapRecord(r, publicKey));
+        const rows = records.map((r) => mapRecord(r));
 
         setHistory((prev) => (append ? [...prev, ...rows] : rows));
 
@@ -109,10 +116,21 @@ export function History({ walletState, publicKey }: HistoryProps) {
         const nextHref = data._links?.next?.href;
         const derived = nextHref ? parseCursor(nextHref) : null;
         setNextCursor(records.length < PAGE_SIZE ? null : derived);
+        if (!append) {
+          setHistoryCacheEntry(publicKey, {
+            history: rows,
+            nextCursor: records.length < PAGE_SIZE ? null : derived,
+            fetchedAt: Date.now(),
+          });
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load history');
       } finally {
-        append ? setLoadingMore(false) : setLoading(false);
+        if (append) {
+          setLoadingMore(false);
+        } else {
+          setLoading(false);
+        }
       }
     },
     [publicKey],
@@ -128,12 +146,20 @@ export function History({ walletState, publicKey }: HistoryProps) {
       return;
     }
 
-    setNextCursor(null);
-    void fetchPage(null, false);
+    const cached = getHistoryCacheEntry(publicKey);
+    const hasFreshCache = cached && Date.now() - cached.fetchedAt < cacheTtlMs;
+    if (cached) {
+      setHistory(cached.history);
+      setNextCursor(cached.nextCursor);
+    } else {
+      setNextCursor(null);
+    }
+    if (!cached || !hasFreshCache) {
+      void fetchPage(null, false, Boolean(cached));
+    }
     // fetchPage is stable (memoised on publicKey); re-run when publicKey or
     // walletState changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [publicKey, walletState]);
+  }, [publicKey, walletState, cacheTtlMs, fetchPage]);
 
   function handleLoadMore() {
     if (nextCursor && !loadingMore) {
@@ -145,14 +171,16 @@ export function History({ walletState, publicKey }: HistoryProps) {
     return (
       <section className="history-page" data-testid="history-page">
         <h2>Transaction History</h2>
-        <p>Please connect your wallet to view match history.</p>
+        <p>Please connect your wallet to view history.</p>
       </section>
     );
   }
 
   return (
     <section className="history-page" data-testid="history-page">
-      <h2>Match History</h2>
+      {publicKey && <WagerHistory key={publicKey} wallet={publicKey} />}
+      <h2>Network Transaction Details</h2>
+      <p>Network fees and transaction status do not establish wager outcomes.</p>
 
       {loading && <p data-testid="history-loading">Loading history…</p>}
 
@@ -163,7 +191,7 @@ export function History({ walletState, publicKey }: HistoryProps) {
       )}
 
       {!loading && !error && history.length === 0 && (
-        <p data-testid="history-empty">No matches found for this wallet.</p>
+        <p data-testid="history-empty">No network transactions found for this wallet.</p>
       )}
 
       {!loading && history.length > 0 && (
@@ -172,22 +200,20 @@ export function History({ walletState, publicKey }: HistoryProps) {
             <table className="history-table" data-testid="history-table">
               <thead>
                 <tr>
-                  <th>Match ID</th>
-                  <th>Opponent</th>
-                  <th>Stake</th>
-                  <th>Result</th>
-                  <th>Payout</th>
+                  <th>Transaction hash</th>
+                  <th>Source account</th>
+                  <th>Network fee</th>
+                  <th>Transaction status</th>
                   <th>Date</th>
                 </tr>
               </thead>
               <tbody>
                 {history.map((row) => (
                   <tr key={row.id} data-testid="history-row">
-                    <td>{row.matchId}</td>
-                    <td>{row.opponent}</td>
-                    <td>{row.stake}</td>
-                    <td>{row.result}</td>
-                    <td>{row.payout}</td>
+                    <td>{row.hash}</td>
+                    <td>{row.source}</td>
+                    <td>{row.fee}</td>
+                    <td>{row.status}</td>
                     <td>{row.date}</td>
                   </tr>
                 ))}
@@ -213,7 +239,7 @@ export function History({ walletState, publicKey }: HistoryProps) {
 
           {loadingMore && (
             <p data-testid="history-loading-more" aria-live="polite">
-              Loading more matches…
+              Loading more transactions…
             </p>
           )}
         </>

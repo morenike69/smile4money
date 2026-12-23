@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Networks, rpc } from '@stellar/stellar-sdk';
-
-type MatchState = 'Pending' | 'Active' | 'PendingResult' | 'Completed' | 'Cancelled';
+import type { MatchState } from '../types';
+import { DISPUTE_WINDOW_LEDGERS, SECONDS_PER_LEDGER } from '../constants';
 
 /** Reason a match entered the Cancelled terminal state. */
 type CancellationReason = 'cancelled_by_player' | 'timed_out';
@@ -20,10 +19,14 @@ interface MatchData {
   cancelledBy?: string;
   /** How the match was cancelled: by a player or via the timeout mechanism. */
   cancellationReason?: CancellationReason;
-  /** Whether player1 had already deposited before cancellation. */
+  /** Whether player1 had already deposited. */
   player1Deposited?: boolean;
-  /** Whether player2 had already deposited before cancellation. */
+  /** Whether player2 had already deposited. */
   player2Deposited?: boolean;
+  /** Raw contract property alias for player1 deposit flag. */
+  player1_deposited?: boolean;
+  /** Raw contract property alias for player2 deposit flag. */
+  player2_deposited?: boolean;
   /**
    * The ledger sequence number at which `submit_result` was called.
    * Set when state is PendingResult; 0 when no result has been submitted.
@@ -38,24 +41,34 @@ interface MatchData {
 
 interface MatchStatusProps {
   matchId: string;
-  contractId?: string;
-  rpcUrl?: string;
-  networkPassphrase?: string;
-  onFetchMatch?: (matchId: string) => Promise<MatchData | null>;
+  /** Required reader; configure its network and contract deployment at the call site. */
+  onFetchMatch: (matchId: string) => Promise<MatchData | null>;
+  /**
+   * Optional WebSocket endpoint for live match updates. Defaults to `/ws/matches`
+   * resolved against the current page origin. When the socket cannot be opened
+   * or closes, the component falls back to polling via `onFetchMatch`.
+   */
+  wsUrl?: string;
 }
 
 type FetchStatus = 'idle' | 'loading' | 'error';
 
+/** Shape of the messages pushed by the backend match-update WebSocket. */
+interface MatchUpdateMessage {
+  type?: string;
+  matchId?: string;
+  match?: Partial<MatchData>;
+  state?: MatchState;
+}
+
+/** Resolve the default WebSocket URL for the live match updates endpoint. */
+function resolveDefaultWsUrl(): string {
+  if (typeof window === 'undefined' || !window.location) return '';
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws/matches`;
+}
+
 const TERMINAL_STATES: MatchState[] = ['Completed', 'Cancelled'];
-
-/**
- * Must match `DISPUTE_WINDOW_LEDGERS` in `contracts/escrow/src/lib.rs`.
- * 17 280 ledgers × 5 s / ledger = 86 400 s = 24 hours.
- */
-const DISPUTE_WINDOW_LEDGERS = 17_280;
-
-/** Average Stellar ledger close time in seconds. */
-const LEDGER_CLOSE_SECS = 5;
 
 /**
  * Compute how many seconds remain in the dispute window.
@@ -71,7 +84,7 @@ function computeDisputeSecondsRemaining(
   elapsedSeconds: number,
 ): number {
   const ledgersRemaining = pendingResultLedger + DISPUTE_WINDOW_LEDGERS - currentLedger;
-  const secondsFromLedgers = ledgersRemaining * LEDGER_CLOSE_SECS;
+  const secondsFromLedgers = ledgersRemaining * SECONDS_PER_LEDGER;
   return Math.max(0, secondsFromLedgers - elapsedSeconds);
 }
 
@@ -88,18 +101,7 @@ function formatDuration(totalSeconds: number): string {
   return parts.join(' ');
 }
 
-const NETWORK_PASSPHRASES: Record<string, string> = {
-  testnet: Networks.TESTNET,
-  mainnet: Networks.PUBLIC,
-};
-
-export function MatchStatus({
-  matchId,
-  contractId,
-  rpcUrl = 'https://soroban-testnet.stellar.org',
-  networkPassphrase = Networks.TESTNET,
-  onFetchMatch,
-}: MatchStatusProps) {
+export function MatchStatus({ matchId, onFetchMatch, wsUrl }: MatchStatusProps) {
   const [matchData, setMatchData] = useState<MatchData | null>(null);
   const [fetchStatus, setFetchStatus] = useState<FetchStatus>('loading');
   const [errorMessage, setErrorMessage] = useState('');
@@ -114,12 +116,19 @@ export function MatchStatus({
     if (!matchId) return;
 
     try {
-      const data = await onFetchMatch?.(matchId);
+      if (typeof onFetchMatch !== 'function') {
+        throw new Error(
+          'MatchStatus requires an onFetchMatch reader configured for the network and contract.',
+        );
+      }
+      const data = await onFetchMatch(matchId);
       if (data) {
         setMatchData(data);
         // Reset the elapsed-seconds counter whenever we get fresh data so the
         // countdown stays in sync with the on-chain ledger estimate.
         setElapsedSecs(0);
+      } else {
+        setMatchData(null);
       }
       setFetchStatus('idle');
     } catch (err) {
@@ -142,23 +151,111 @@ export function MatchStatus({
     setFetchStatus('loading');
     fetchMatch();
 
-    // Poll every 10 seconds; stop automatically when a terminal state is reached.
-    // The interval is intentionally NOT re-created when matchData changes — we
-    // read the latest value through matchDataRef inside the callback instead.
-    const interval = setInterval(() => {
-      if (
-        matchDataRef.current &&
-        TERMINAL_STATES.includes(matchDataRef.current.state)
-      ) {
-        clearInterval(interval);
-        return;
-      }
-      fetchMatch();
-    }, 10_000);
+    let interval: ReturnType<typeof setInterval> | null = null;
+    let socket: WebSocket | null = null;
+    let disposed = false;
 
-    return () => clearInterval(interval);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matchId, fetchMatch]);
+    const stopPolling = () => {
+      if (interval !== null) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
+
+    const startPolling = () => {
+      if (interval !== null || disposed) return;
+      // Poll every 10 seconds; stop automatically when a terminal state is reached.
+      // The interval is intentionally NOT re-created when matchData changes — we
+      // read the latest value through matchDataRef inside the callback instead.
+      interval = setInterval(() => {
+        if (matchDataRef.current && TERMINAL_STATES.includes(matchDataRef.current.state)) {
+          stopPolling();
+          return;
+        }
+        fetchMatch();
+      }, 10_000);
+    };
+
+    const wsEndpoint = wsUrl ?? resolveDefaultWsUrl();
+
+    if (wsEndpoint && typeof WebSocket !== 'undefined') {
+      try {
+        socket = new WebSocket(wsEndpoint);
+      } catch {
+        socket = null;
+      }
+    }
+
+    if (socket) {
+      socket.onopen = () => {
+        if (disposed) return;
+        // Live updates are flowing — pause the polling fallback.
+        stopPolling();
+        try {
+          socket?.send(JSON.stringify({ type: 'subscribe', matchId }));
+        } catch {
+          // Sending failed; fall back to polling.
+          startPolling();
+        }
+      };
+
+      socket.onmessage = (event: MessageEvent) => {
+        if (disposed) return;
+        try {
+          const payload = JSON.parse(String(event.data)) as MatchUpdateMessage;
+          const incomingMatchId = payload.matchId ?? payload.match?.id;
+          if (incomingMatchId && incomingMatchId !== matchId) return;
+
+          if (payload.match) {
+            setMatchData((prev) => {
+              const next = { ...(prev ?? {}), ...payload.match } as MatchData;
+              return next;
+            });
+            setElapsedSecs(0);
+            setFetchStatus('idle');
+          } else if (payload.state) {
+            setMatchData((prev) => (prev ? { ...prev, state: payload.state as MatchState } : prev));
+            setElapsedSecs(0);
+            setFetchStatus('idle');
+          }
+        } catch {
+          // Ignore malformed messages; polling remains available as a fallback.
+        }
+      };
+
+      socket.onerror = () => {
+        if (disposed) return;
+        // Connection failed — resume polling so the UI stays up to date.
+        startPolling();
+      };
+
+      socket.onclose = () => {
+        if (disposed) return;
+        // Connection closed — resume polling so the UI stays up to date.
+        startPolling();
+      };
+    } else {
+      // No WebSocket support or endpoint — use polling only.
+      startPolling();
+    }
+
+    return () => {
+      disposed = true;
+      stopPolling();
+      if (socket) {
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        try {
+          socket.close();
+        } catch {
+          // Ignore close errors during teardown.
+        }
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matchId, fetchMatch, wsUrl]);
 
   // Tick every second while in PendingResult to keep the countdown live.
   // The ticker is intentionally separate from the polling interval so it can
@@ -183,7 +280,12 @@ export function MatchStatus({
   // Loading state — animate-pulse skeleton matching the loaded match card layout
   if (fetchStatus === 'loading' && !matchData) {
     return (
-      <div className="match-status animate-pulse" data-testid="match-status-skeleton" aria-busy="true" aria-label="Loading match status">
+      <div
+        className="match-status animate-pulse"
+        data-testid="match-status-skeleton"
+        aria-busy="true"
+        aria-label="Loading match status"
+      >
         {/* Title bar */}
         <div className="mb-3 h-6 w-32 rounded bg-slate-200 dark:bg-slate-700" />
         {/* Match ID line */}
@@ -208,7 +310,7 @@ export function MatchStatus({
         <button
           type="button"
           className="btn btn-retry"
-          onClick={() => setFetchStatus('loading')}
+          onClick={fetchMatch}
           data-testid="retry-match-btn"
         >
           Retry
@@ -231,24 +333,23 @@ export function MatchStatus({
   const renderStateContent = () => {
     switch (matchData.state) {
       case 'Pending':
-        const p1Deposited = matchData.player1 ? '✓' : '○';
-        const p2Deposited = matchData.player2 ? '✓' : '○';
+        const p1Deposited = (matchData.player1Deposited ?? matchData.player1_deposited) ? '✓' : '○';
+        const p2Deposited = (matchData.player2Deposited ?? matchData.player2_deposited) ? '✓' : '○';
         return (
           <div className="state-content pending" data-testid="state-pending">
             <h3 className="state-title">Pending</h3>
             <p className="state-description">Waiting for both players to deposit their stakes.</p>
             <div className="deposit-status" data-testid="deposit-status">
-              <span>
-                Player 1: {p1Deposited}{' '}
+              <span className="deposit-status-row">
+                <span className="match-info-label">Player 1:</span> {p1Deposited}{' '}
                 {matchData.player1 && (
                   <span className="address-small">
                     ({matchData.player1.slice(0, 4)}...{matchData.player1.slice(-4)})
                   </span>
                 )}
               </span>
-              <br />
-              <span>
-                Player 2:{' '}
+              <span className="deposit-status-row">
+                <span className="match-info-label">Player 2:</span>{' '}
                 {matchData.player2 && (
                   <span className="address-small">
                     ({matchData.player2.slice(0, 4)}...{matchData.player2.slice(-4)})
@@ -294,7 +395,9 @@ export function MatchStatus({
               aria-live="polite"
             >
               {isAvailable ? (
-                <>Payout available — <strong>finalize_result can be called now</strong></>
+                <>
+                  Payout available — <strong>finalize_result can be called now</strong>
+                </>
               ) : (
                 <>
                   Payout available in{' '}
