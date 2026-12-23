@@ -11,7 +11,7 @@ const mockedAxios = vi.mocked(axios);
 
 const secret = 'test-secret';
 const makeToken = (address = 'GPLAYER1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') =>
-  jwt.sign({ address }, secret, { expiresIn: '1h' });
+  jwt.sign({ address }, secret, { expiresIn: '15m' });
 
 const createApp = () => {
   const app = express();
@@ -280,7 +280,7 @@ describe('POST /api/matches', () => {
     });
 
     it('returns 401 with error and message when JWT token lacks address claim', async () => {
-      const badToken = jwt.sign({ user_id: '12345' }, secret, { expiresIn: '1h' });
+      const badToken = jwt.sign({ user_id: '12345' }, secret, { expiresIn: '15m' });
 
       const response = await request(app)
         .post('/api/matches')
@@ -314,7 +314,7 @@ describe('POST /api/matches', () => {
     it('extracts address from JWT and uses it as player1', async () => {
       mockLichessGameFound('lichess-game-xyz789');
       const player1Address = 'GPLAYER1CUSTOM1111111111111111111111111111111111111111';
-      const token = jwt.sign({ address: player1Address }, secret, { expiresIn: '1h' });
+      const token = jwt.sign({ address: player1Address }, secret, { expiresIn: '15m' });
 
       const response = await request(app)
         .post('/api/matches')

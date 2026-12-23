@@ -26,7 +26,7 @@ vi.mock('../src/store/index.js', async () => {
 
 const secret = process.env.JWT_SECRET || 'test-secret';
 const makeToken = (address = 'GORACLE1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') =>
-  jwt.sign({ address }, secret, { expiresIn: '1h' });
+  jwt.sign({ address }, secret, { expiresIn: '15m' });
 
 const createApp = () => {
   const app = express();

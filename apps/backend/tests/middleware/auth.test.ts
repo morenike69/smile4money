@@ -77,4 +77,76 @@ describe('authentication failure logging', () => {
     );
     expect(logLines.join('\n')).not.toContain('198.51.100.12');
   });
+
+  it('rejects JWTs without expiry and JWTs that outlive the 15-minute policy', async () => {
+    const app = createApp();
+    const noExpiry = jwt.sign(
+      { address: 'G123', iat: Math.floor(Date.now() / 1000) },
+      process.env.JWT_SECRET ?? 'test-secret',
+      { noTimestamp: true },
+    );
+    const longLived = jwt.sign(
+      { address: 'G123' },
+      process.env.JWT_SECRET ?? 'test-secret',
+      { expiresIn: '16m' },
+    );
+
+    for (const token of [noExpiry, longLived]) {
+      const response = await request(app)
+        .get('/private')
+        .set('Authorization', `Bearer ${token}`);
+      expect(response.status).toBe(401);
+    }
+  });
+
+  it('accepts a signed JWT with the required address and 15-minute lifetime', async () => {
+    const token = jwt.sign(
+      { address: 'G123' },
+      process.env.JWT_SECRET ?? 'test-secret',
+      { expiresIn: '15m' },
+    );
+    const response = await request(createApp())
+      .get('/private')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(response.status).toBe(204);
+  });
+
+  it('rejects a raw bearer address instead of treating it as authenticated', async () => {
+    const response = await request(createApp())
+      .get('/private')
+      .set('Authorization', 'Bearer G123');
+
+    expect(response.status).toBe(401);
+  });
+
+  it('fails closed when production has a placeholder JWT secret', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('JWT_SECRET', 'YOUR_JWT_SECRET_HERE');
+    const token = jwt.sign(
+      { address: 'G123' },
+      'YOUR_JWT_SECRET_HERE',
+      { expiresIn: '15m' },
+    );
+    const response = await request(createApp())
+      .get('/private')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(response.status).toBe(401);
+  });
+
+  it('limits authentication failures to five attempts per client in five minutes', async () => {
+    const app = createApp();
+    const statuses: number[] = [];
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const response = await request(app)
+        .get('/private')
+        .set('X-Forwarded-For', '198.51.100.13');
+      statuses.push(response.status);
+    }
+
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
+    expect(logLines.join('\n')).not.toContain('198.51.100.13');
+  });
 });

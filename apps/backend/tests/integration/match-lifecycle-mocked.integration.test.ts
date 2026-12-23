@@ -60,7 +60,7 @@ const STAKE_AMOUNT = 100; // stroops, per player
 
 function tokenFor(address: string): string {
   const secret = process.env.JWT_SECRET || 'test-secret';
-  return jwt.sign({ address }, secret, { expiresIn: '1h' });
+  return jwt.sign({ address }, secret, { expiresIn: '15m' });
 }
 
 /**

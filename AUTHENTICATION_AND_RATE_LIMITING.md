@@ -77,9 +77,16 @@ JWTs must include the Stellar address in the `address` claim:
 const token = jwt.sign(
   { address: "GPLAYER1AAAAA..." },
   JWT_SECRET,
-  { expiresIn: "1h" }
+  { expiresIn: "15m" }
 );
 ```
+
+The API rejects JWTs without `iat` and `exp` claims or with a lifetime over
+15 minutes. It also rejects bare bearer strings and fails closed when
+`JWT_SECRET` is not configured. This repository verifies tokens but does not
+issue them; the external issuer must issue 15-minute access tokens and rotate
+single-use refresh tokens (including revoking a token family on refresh-token
+reuse).
 
 ### 2. Rate Limiting for Public Read-Only Endpoints
 
@@ -138,7 +145,13 @@ These endpoints are safe for public access because:
 |----------|--------|------|-----------|---------|
 | `/health` | GET | ✗ | ✗ | System health check |
 | `/api/validate-game` | POST | ✗ | ✓ (100/min) | Validate chess game exists |
-| `/api/matches` | POST | ✓ (JWT) | ✗ | Create new match (escrow) |
+| `/api/matches` | POST | ✓ (JWT) | ✓ (5 failed attempts / 5 min / IP) | Create new match (escrow) |
+
+Failed authentication on protected routes is throttled after five requests per
+IP within five minutes; additional failures receive `429` and `Retry-After`.
+Counters are process-local, so multi-instance deployments must also enforce
+authentication throttling at the trusted edge. This backend currently has no
+`/auth` or `/login` endpoint.
 
 ## Implementation Details
 
@@ -256,6 +269,14 @@ npm test -- tests/matches.test.ts tests/validate-game.test.ts
 
 ## Security Considerations
 
+### HTTPS
+
+In production, insecure requests receive `426 Upgrade Required`; HTTPS
+responses include `Strict-Transport-Security: max-age=31536000`. The external
+load balancer must redirect HTTP to HTTPS. For TLS termination at a proxy,
+configure `TRUST_PROXY` to the exact trusted hop count or address/CIDR; do not
+set it to `true`.
+
 ### JWT Secret Management
 
 **❌ DO NOT**:
@@ -288,11 +309,9 @@ For production deployment with multiple servers, consider:
 
 ### Token Expiration
 
-Tokens should have reasonable expiration:
-```typescript
-{ expiresIn: "1h" }    // ✅ Recommended
-{ expiresIn: "24h" }   // ⚠️ Use only if tokens are short-lived
-```
+Access tokens are limited to a maximum 15-minute lifetime. Refresh-token
+issuance and rotation must be implemented by the external token issuer; no
+refresh/login endpoint is present in this backend.
 
 ## Troubleshooting
 
@@ -302,8 +321,8 @@ Tokens should have reasonable expiration:
 - Token must be valid JWT
 
 ### "unauthorized: Token has expired"
-- Generate a new token with longer expiration
-- Implement token refresh mechanism
+- Obtain a new access token through the configured external issuer's rotating
+  refresh-token flow. Do not extend the access-token lifetime.
 
 ### "Too many requests, please try again later"
 - Wait before making more requests

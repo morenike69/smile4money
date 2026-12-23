@@ -42,6 +42,7 @@ const NUMERIC_FIELDS = new Set([
   'success_rate',
   'submissions_per_hour',
   'sample_count',
+  'age_days',
 ]);
 const ENUM_FIELDS: Record<string, readonly string[]> = {
   method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
@@ -63,8 +64,11 @@ const ENUM_FIELDS: Record<string, readonly string[]> = {
     'invalid_payload',
     'expired',
     'invalid_signature',
+    'missing_secret',
     'unknown',
   ],
+  rotation_target: ['jwt', 'api', 'oracle', 'lichess', 'chessdotcom'],
+  rotation_status: ['missing', 'invalid', 'overdue'],
 };
 const STRING_FIELD_PATTERNS: Record<string, RegExp> = {
   trace_id: /^[a-f0-9]{32}$/,

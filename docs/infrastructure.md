@@ -180,7 +180,24 @@ All secrets are managed through GitHub Actions Secrets. No secret values are eve
 - Secrets are scoped to the minimum required environment (testnet vs. mainnet).
 - Deployer keys for testnet and mainnet are separate keys.
 - Secret rotation: rotate `DEPLOYER_SECRET_KEY` if the key is ever exposed or a team member with access leaves.
+- Rotate `JWT_SECRET`, `API_CREDENTIAL_FALLBACK_SECRET`, `ORACLE_SECRET_KEY`, `LICHESS_API_TOKEN`, and
+  `CHESSDOTCOM_API_KEY` at least every 90 days. Set the corresponding
+  `*_LAST_ROTATED_AT` runtime variable to an ISO-8601 UTC timestamp after each
+  rotation. The backend emits `secret_rotation_alert` at startup and every six
+  hours for missing/invalid metadata or credentials that are at least 90 days
+  old; production log alerting must page the credential owner.
+- The backend only verifies access JWTs. Its external issuer must issue tokens
+  with a maximum 15-minute lifetime and implement single-use refresh-token
+  rotation and reuse detection.
 - Never log secret values in workflow steps. The `stellar keys add` step uses `env:` injection, not shell interpolation, to avoid leaking the key in process listings.
+
+### HTTPS termination
+
+The backend rejects non-HTTPS production requests and adds a one-year HSTS
+header on HTTPS responses. The deployment owner must configure the external
+load balancer/edge proxy to redirect HTTP to HTTPS and forward the original
+protocol. Set `TRUST_PROXY` to the exact proxy hop count or trusted address/CIDR
+so Express can validate the forwarded protocol; never set it to `true`.
 
 ---
 

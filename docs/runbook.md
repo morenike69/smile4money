@@ -185,7 +185,16 @@ journalctl -u smile4money-oracle -f    # watch for errors
 
 - Remove the old key from all `.env` files and secret stores.
 - If using a hardware wallet, revoke the signing slot.
+- Update `ORACLE_SECRET_KEY_LAST_ROTATED_AT` in the runtime environment to the
+  current ISO-8601 UTC time. Confirm the `secret_rotation_alert` event is no
+  longer emitted.
 - Document the rotation in the incident log.
+
+For scheduled 90-day rotations, perform the same contract key update and
+runtime replacement before the key reaches 90 days of age. The backend emits
+`secret_rotation_alert` when rotation metadata is missing, invalid, or at
+least 90 days old; ensure production log alerting routes this event to the
+credential owner.
 
 ---
 

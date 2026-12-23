@@ -11,7 +11,7 @@ const PLAYER = 'GPLAYER1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const OPPONENT = 'GPLAYER2BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 
 function makeToken(address = PLAYER): string {
-  return jwt.sign({ address }, process.env.JWT_SECRET ?? 'test-secret', { expiresIn: '1h' });
+  return jwt.sign({ address }, process.env.JWT_SECRET ?? 'test-secret', { expiresIn: '15m' });
 }
 
 async function failedMatch(overrides: Record<string, unknown> = {}) {

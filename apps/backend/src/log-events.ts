@@ -113,6 +113,7 @@ export const LOG_EVENTS = new Set([
   "rate_limit: store initialized",
   "rate_limit_backend_error_failing_open",
   "settlement_evidence_hash_mismatch",
+  "secret_rotation_alert",
   "sqlite_operation_retrying",
   "sqlite_pool_evicted",
   "sqlite_pool_exhausted",

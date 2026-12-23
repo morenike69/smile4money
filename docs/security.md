@@ -91,6 +91,27 @@
 
 No single party can unilaterally redirect escrowed funds to an arbitrary address. `emergency_drain` is constrained to a pre-registered `safe_address` fixed at deployment. All other payout rules are enforced on-chain by the state machine.
 
+## Backend transport and credentials
+
+- Production API traffic must use HTTPS. The backend returns `426` for
+  non-TLS requests and sends `Strict-Transport-Security: max-age=31536000` on
+  secure responses. Configure the load balancer or edge proxy to redirect
+  HTTP to HTTPS, require TLS to the origin where supported, and set
+  `TRUST_PROXY` only to the actual trusted hop count or address/CIDR. The
+  repository does not define a cloud load balancer.
+- API access JWTs must contain `iat` and `exp`, expire within 15 minutes, and
+  be signed with a configured `JWT_SECRET`. The backend is a verifier only;
+  its external issuer must provide refresh-token rotation and revoke a token
+  family if a rotated refresh token is reused.
+- Rotate JWT, API credential, oracle, and configured provider API secrets at
+  least every 90 days. Set each matching `*_LAST_ROTATED_AT` environment variable to the
+  ISO-8601 UTC rotation time. In production the backend checks at startup and
+  every six hours, and emits the `secret_rotation_alert` error event if
+  metadata is missing/invalid or a secret is at least 90 days old. Route this
+  event to the on-call alerting system. For oracle-key rotation, follow the
+  on-chain procedure in [runbook.md](runbook.md#2-oracle-signing-key-rotation)
+  before replacing the runtime secret.
+
 ---
 
 ## Detailed Risk Analysis

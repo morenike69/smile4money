@@ -117,7 +117,7 @@ function sleep(ms: number) {
 
 function makeToken(address: string): string {
   const secret = process.env.JWT_SECRET || 'test-secret';
-  return jwt.sign({ address }, secret, { expiresIn: '1h' });
+  return jwt.sign({ address }, secret, { expiresIn: '15m' });
 }
 
 // ---------------------------------------------------------------------------

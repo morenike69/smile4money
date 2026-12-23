@@ -29,6 +29,8 @@ import {
 } from './services/credential-store.js';
 import logger from './logger.js';
 import { matchMetrics } from './services/match-metrics.js';
+import { startSecretRotationMonitor } from './services/secret-rotation-monitor.js';
+import { configureHttpsSecurity } from './middleware/https.js';
 
 const port = Number(process.env.PORT || 4000);
 
@@ -84,6 +86,7 @@ async function retryOracleSubmission(entry: DlqEntry): Promise<void> {
 
 async function main() {
   try {
+    configureHttpsSecurity(app);
     initializeValidateGameCache();
 
     // #118 — fail fast on a network identity conflict (e.g. mainnet with the
@@ -148,6 +151,7 @@ async function main() {
     // while this process was down) before the retry worker starts using it.
     await initializeCircuitBreaker(circuitBreakerConfigFromEnv());
     logger.info('Circuit breaker initialized');
+    const stopSecretRotationMonitor = startSecretRotationMonitor(logger);
 
     // Review-only monitor: compares settled outcomes with independent provider evidence.
     // It never reverses or settles funds; it only logs and raises a review signal.
@@ -259,6 +263,7 @@ async function main() {
           stopMatchStateSync?.(),
           stopContractPauseMonitor?.(),
         ]);
+        stopSecretRotationMonitor();
       },
       closeQueue,
       closeMatchStore,

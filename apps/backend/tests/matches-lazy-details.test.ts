@@ -16,7 +16,7 @@ import matchRouter from '../src/routes/matches.js';
 import { Match } from '../src/models/Match.js';
 
 const address = 'GPLAYER1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const token = jwt.sign({ address }, 'test-secret', { expiresIn: '1h' });
+const token = jwt.sign({ address }, 'test-secret', { expiresIn: '15m' });
 
 function createApp() {
   const app = express();
