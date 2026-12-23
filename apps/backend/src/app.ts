@@ -7,10 +7,12 @@ import feedbackRouter from './routes/feedback.js';
 
 import matchesRouter from './routes/matches';
 import submissionsRouter from './routes/submissions';
+import { securityHeaders } from './middleware/security-headers.js';
 
 export const app = express();
 
 app.disable('x-powered-by');
+app.use(securityHeaders);
 app.use(express.json());
 app.use('/health', healthRouter);
 app.use('/api/matches', matchRouter);
